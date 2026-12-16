@@ -1,137 +1,48 @@
-# Comparação gRPC vs REST — Simulação de Streaming com Faker
+# Benchmark de comunicação: gRPC e REST
 
-Experimentos de benchmark com dados simulados da biblioteca `faker` em 4 terminais locais com duração de 20 segundos cada.
+Experimento local em Python para estudar streaming de registros sintéticos gerados com Faker. Uma implementação usa gRPC e Protobuf; a outra usa FastAPI e NDJSON. Os clientes contam registros e bytes de aplicação e relatam as taxas de cada execução.
 
-## Estrutura do Projeto
+## Estrutura
 
-```
-grpc-faker-metrics/
-├── grpc/
-│   ├── __init__.py
-│   ├── faker_service.proto    # Contrato gRPC
-│   ├── faker_service_pb2.py   # Stubs gerados
-│   ├── faker_service_pb2_grpc.py # Stubs gerados
-│   ├── server.py              # Servidor gRPC
-│   ├── client.py              # Cliente gRPC
-│   ├── run.py                 # Script orquestrador Python
-│   └── run.sh                 # Script shell orquestrador
-├── rest/
-│   ├── rest_server.py         # Servidor FastAPI
-│   ├── rest_client.py         # Cliente aiohttp
-│   └── run.sh                 # Script shell orquestrador
-└── RELATORIO.md              # Este relatório
-```
+- `grpc_service/`: servidor, cliente e contrato `faker_service.proto`.
+- `rest/`: rotas `GET /stream?d=<segundos>` e `GET /metrics`, mais cliente aiohttp.
+- Os runners foram escritos para quatro pares de processos por 20 segundos. Use o modo manual enquanto o runner não limitar o encerramento aos próprios processos.
 
-## Como Executar
+## REST local
 
-### gRPC
+Use Python 3.13 como ponto de partida. Na raiz do repositório:
 
 ```bash
-# Terminal 1-4 (servidores)
-cd /home/juanmonte/grpc-faker-metrics
-python -m grpc.server 50051
-
-# Terminal 1-4 (clientes)
-cd /home/juanmonte/grpc-faker-metrics
-python -m grpc.client 50051 20
-
-# Ou tudo de uma vez (bash):
-bash grpc/run.sh
-```
-
-### REST
-
-```bash
-# Terminal 1-4 (servidores)
-cd /home/juanmonte/grpc-faker-metrics
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install faker fastapi uvicorn aiohttp
 python rest/rest_server.py 8001
-
-# Terminal 1-4 (clientes)
-cd /home/juanmonte/grpc-faker-metrics
-python rest/rest_client.py 8001 20
-
-# Ou tudo de uma vez (bash):
-bash rest/run.sh
 ```
 
----
+Em outro terminal, com o mesmo ambiente virtual ativo:
 
-## Métricas Agregadas
-
-| Métrica                 | **gRPC**              | **REST (HTTP+JSON)** | Diferença                 |
-| ----------------------- | --------------------- | -------------------- | ------------------------- |
-| Packets médios/terminal | **20.179**            | **15.153**           | gRPC **+33%**             |
-| PPS médio               | **998,6**             | **755,8**            | gRPC **+32%**             |
-| MB/s médio              | **0,304**             | **0,324**            | REST +6,6% (JSON é maior) |
-| Bytes/packet médio      | **~302 B** (protobuf) | **~428 B** (JSON)    | REST **+42%** maior       |
-| Latência média          | **782,5 µs**          | **932,8 µs**         | REST **+19%** mais lento  |
-| Latência máxima         | ~3.000 µs             | ~6.200 µs            | REST **+107%**            |
-| Classe de complexidade  | O(n log n)            | O(n log n)           | Igual                     |
-
----
-
-## Resultados por Terminal
-
-### gRPC (Protobuf + HTTP/2)
-
-| Terminal | Porta | Packets | PPS     | MB/s  | Avg Lat. (µs) | Max Lat. (µs) |
-| -------- | ----- | ------- | ------- | ----- | ------------- | ------------- |
-| 1        | 50051 | 20.584  | 1.028,8 | 0,316 | 769,7         | 2.497,5       |
-| 2        | 50052 | 19.860  | 992,6   | 0,304 | 789,5         | 3.736,1       |
-| 3        | 50053 | 20.484  | 1.024,0 | 0,314 | 773,0         | 2.663,9       |
-| 4        | 50054 | 19.788  | 989,0   | 0,303 | 797,6         | 3.000,5       |
-
-### REST (FastAPI + HTTP/1.1 + NDJSON)
-
-| Terminal | Porta | Packets | PPS   | MB/s  | Avg Lat. (µs) | Max Lat. (µs) |
-| -------- | ----- | ------- | ----- | ----- | ------------- | ------------- |
-| 1        | 8001  | 15.109  | 753,9 | 0,323 | 941,5         | 5.854,8       |
-| 2        | 8002  | 15.158  | 756,4 | 0,325 | 929,0         | 7.261,6       |
-| 3        | 8003  | 15.301  | 762,8 | 0,327 | 919,9         | 7.569,5       |
-| 4        | 8004  | 15.043  | 750,1 | 0,322 | 940,9         | 4.120,3       |
-
----
-
-## Detalhamento Técnico
-
-### gRPC (Protobuf + HTTP/2)
-
-```
-┌──────────┐   HTTP/2 stream   ┌──────────┐
-│  CLIENT  │◄───protobuf─────── │  SERVER  │
-│ (sync)   │   DataPacket × N  │ (thread  │
-│          │   (bidirecional)  │  pool)   │
-└──────────┘   MetricsRequest   └──────────┘
+```bash
+python rest/rest_client.py 8001 3
 ```
 
-- **Schema-first**: `.proto` define contratos tipados. Código gerado via `protoc`.
-- **Servidor**: `grpc.server()` com `ThreadPoolExecutor`. Streaming via generator Python (`yield`).
-- **Cliente**: `grpc.insecure_channel()` com iterador síncrono sobre `stub.StreamData()`.
-- **Serialização**: Protobuf binário. `SerializeToString()`. ~300 bytes/pacote.
-- **Transporte**: HTTP/2 com multiplexação de streams. Headers comprimidos (HPACK).
+O cliente informa registros, bytes e tempo observado. Reinicie o servidor entre rodadas: `/metrics` acumula dados desde o início do processo. Finalize com Ctrl+C. Use um ambiente local isolado, pois o servidor atual escuta em todas as interfaces.
 
-### REST (FastAPI + HTTP/1.1 + NDJSON)
+## gRPC local
 
-```
-┌──────────┐  HTTP/1.1 chunked  ┌──────────┐
-│  CLIENT  │◄──NDJSON stream────│  SERVER  │
-│ (aiohttp│   {"name":...}      │ (uvicorn │
-│  async)  │   line-by-line     │  ASGI)   │
-└──────────┘  GET /metrics       └──────────┘
+O servidor não inicia na revisão atual: o módulo é importado como `gr` e a função `serve` o referencia como `grpc`. Depois de alinhar a referência, os comandos para verificar o cenário são:
+
+```bash
+python -m pip install 'grpcio>=1.81.1' 'protobuf==6.33.5'
+# Terminal 1
+python grpc_service/server.py 50051
+# Terminal 2, no mesmo ambiente virtual
+python grpc_service/client.py 50051 3
 ```
 
-- **Code-first**: Rotas FastAPI com type hints. Nenhum schema externo obrigatório.
-- **Servidor**: Uvicorn + FastAPI. `StreamingResponse` com generator Python.
-- **Cliente**: `aiohttp.ClientSession` com `async for line in resp.content`.
-- **Serialização**: `json.dumps()` → UTF-8. ~428 bytes/pacote (chaves textuais).
-- **Transporte**: HTTP/1.1 com chunked transfer encoding. Headers textuais.
+O serviço atual não usa TLS. Mantenha a execução isolada.
 
----
+## Como interpretar as métricas
 
-## Resumo e Conclusões
+Os clientes contam bytes da aplicação, não bytes na rede. O REST inclui a quebra de linha do NDJSON, enquanto o gRPC usa o tamanho do registro Protobuf serializado. No servidor, o timer REST termina antes da serialização JSON; o gRPC inclui serialização. Esses tempos não são latência ponta a ponta nem diretamente comparáveis.
 
-- **gRPC é ~33% mais rápido** em packets/segundo graças à serialização binária eficiente e multiplexação HTTP/2.
-- **REST é mais fácil de debugar**, pois as mensagens são texto puro e visíveis em qualquer ferramenta HTTP.
-- **Complexidade temporal** foi igual (O(n log n)) em ambos, pois o custo dominante é linear com o número de pacotes.
-- **JSON é 42% mais peso** por pacote, o explica o similar MB/s apesar de menos packets.
-
+A [coleta original](https://github.com/JuanNuance/benchmark-de-comunicacao/blob/cb320b2188dab7c108b9b48e9890d370cb0683ba/README.md) está no histórico. Para uma nova comparação, use os mesmos registros, isole cada rodada e separe geração, codificação e transporte.
